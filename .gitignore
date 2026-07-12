@@ -1,0 +1,8 @@
+# Sensitive configuration (contains WiFi password and location)
+nearest_aircraft/config.h
+
+# Arduino build artifacts
+nearest_aircraft/build/
+*.o
+*.elf
+*.bin
