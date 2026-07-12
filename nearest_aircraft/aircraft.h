@@ -23,8 +23,8 @@ struct AircraftInfo {
   char registeredOwner[30];   // e.g. "easyJet Airline"
 
   // --- From hexdb.io route lookup ---
-  char origin[6];         // Origin ICAO airport code (e.g. "EGLL")
-  char destination[6];    // Destination ICAO airport code (e.g. "LEMD")
+  char origin[64];        // Origin airport name + country (e.g. "Heathrow Airport, GB")
+  char destination[64];   // Destination airport name + country (e.g. "Adolfo Suarez Madrid-Barajas Airport, ES")
 
   bool valid;             // Whether this struct was successfully populated
 };

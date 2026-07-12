@@ -216,31 +216,28 @@ bool fetchAircraftDetails(AircraftInfo& aircraft) {
 }
 
 // ---------------------------------------------------------------------------
-// fetchRouteInfo — enrich with origin/destination from hexdb.io
+// fetchAirportInfo — lookup airport name and country by ICAO code
 // ---------------------------------------------------------------------------
-bool fetchRouteInfo(AircraftInfo& aircraft) {
-  if (strlen(aircraft.callsign) == 0) return false;
+bool fetchAirportInfo(const char* icao, char* buffer, size_t bufferSize) {
+  if (strlen(icao) == 0) return false;
+
+  // Initialize buffer with the ICAO code as fallback
+  strncpy(buffer, icao, bufferSize - 1);
+  buffer[bufferSize - 1] = '\0';
 
   WiFiClientSecure client;
   client.setInsecure();
-
   HTTPClient http;
 
-  // Build URL: https://hexdb.io/api/v1/route/icao/{callsign}
   char url[80];
-  snprintf(url, sizeof(url), "https://hexdb.io/api/v1/route/icao/%s", aircraft.callsign);
-
-  Serial.printf("[hexdb] Route lookup: %s\n", url);
+  snprintf(url, sizeof(url), "https://hexdb.io/api/v1/airport/icao/%s", icao);
 
   if (!http.begin(client, url)) {
-    Serial.println("[hexdb] Connection failed");
     return false;
   }
 
   int httpCode = http.GET();
-
   if (httpCode != HTTP_CODE_OK) {
-    Serial.printf("[hexdb] HTTP error: %d\n", httpCode);
     http.end();
     return false;
   }
@@ -248,77 +245,133 @@ bool fetchRouteInfo(AircraftInfo& aircraft) {
   JsonDocument doc;
   WiFiClient* stream = http.getStreamPtr();
   DeserializationError err = deserializeJson(doc, *stream);
-
   http.end();
 
-  if (err) {
-    Serial.printf("[hexdb] JSON parse error: %s\n", err.c_str());
-    return false;
+  if (err) return false;
+
+  if (doc["airport"].is<const char*>() && doc["country_code"].is<const char*>()) {
+    snprintf(buffer, bufferSize, "%s, %s", doc["airport"].as<const char*>(), doc["country_code"].as<const char*>());
+    return true;
   }
 
-  // Route format is "EIDW-EGLL" — split on the hyphen
-  if (doc["route"].is<const char*>()) {
-    const char* route = doc["route"].as<const char*>();
-    Serial.printf("[hexdb] Route: %s\n", route);
+  return false;
+}
 
-    const char* hyphen = strchr(route, '-');
-    if (hyphen != NULL) {
-      // Origin is everything before the hyphen
-      size_t originLen = hyphen - route;
-      if (originLen >= sizeof(aircraft.origin)) originLen = sizeof(aircraft.origin) - 1;
-      strncpy(aircraft.origin, route, originLen);
-      aircraft.origin[originLen] = '\0';
+// ---------------------------------------------------------------------------
+// fetchRouteInfo — enrich with origin/destination from hexdb.io
+// ---------------------------------------------------------------------------
+bool fetchRouteInfo(AircraftInfo& aircraft) {
+  if (strlen(aircraft.callsign) == 0) return false;
 
-      // Destination is everything after the hyphen
-      strncpy(aircraft.destination, hyphen + 1, sizeof(aircraft.destination) - 1);
-      aircraft.destination[sizeof(aircraft.destination) - 1] = '\0';
+  char originIcao[10] = {0};
+  char destIcao[10] = {0};
+  bool foundRoute = false;
 
-      Serial.printf("[hexdb] %s -> %s\n", aircraft.origin, aircraft.destination);
+  {
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+
+    char url[80];
+    snprintf(url, sizeof(url), "https://hexdb.io/api/v1/route/icao/%s", aircraft.callsign);
+
+    Serial.printf("[hexdb] Route lookup: %s\n", url);
+
+    if (http.begin(client, url)) {
+      int httpCode = http.GET();
+      if (httpCode == HTTP_CODE_OK) {
+        JsonDocument doc;
+        WiFiClient* stream = http.getStreamPtr();
+        DeserializationError err = deserializeJson(doc, *stream);
+
+        if (!err && doc["route"].is<const char*>()) {
+          const char* route = doc["route"].as<const char*>();
+          Serial.printf("[hexdb] Route: %s\n", route);
+
+          const char* hyphen = strchr(route, '-');
+          if (hyphen != NULL) {
+            size_t originLen = hyphen - route;
+            if (originLen < sizeof(originIcao)) {
+              strncpy(originIcao, route, originLen);
+            }
+            strncpy(destIcao, hyphen + 1, sizeof(destIcao) - 1);
+            foundRoute = true;
+          }
+        } else if (err) {
+          Serial.printf("[hexdb] JSON parse error: %s\n", err.c_str());
+        }
+      } else {
+        Serial.printf("[hexdb] HTTP error: %d\n", httpCode);
+      }
+      http.end();
+    } else {
+      Serial.println("[hexdb] Connection failed");
     }
+  } // Destroy client and free heap BEFORE the next requests
+
+  if (foundRoute) {
+    // Fetch extended info, falling back to ICAO if it fails
+    fetchAirportInfo(originIcao, aircraft.origin, sizeof(aircraft.origin));
+    fetchAirportInfo(destIcao, aircraft.destination, sizeof(aircraft.destination));
+
+    Serial.printf("[hexdb] %s -> %s\n", aircraft.origin, aircraft.destination);
+    return true;
   }
 
-  return true;
+  return false;
 }
 
 // ---------------------------------------------------------------------------
 // formatDisplayMessage — compose the scrolling display string
 // ---------------------------------------------------------------------------
 void formatDisplayMessage(const AircraftInfo& aircraft, char* buffer, size_t bufferSize) {
-  // Build: "REG | TYPE (MFR) | OWNER | CALLSIGN | ORIG > DEST"
+  // Build: "MFR TYPE REG | OWNER CALLSIGN | ORIG -> DEST"
   // Skip sections where data is unavailable
 
   buffer[0] = '\0';
   size_t pos = 0;
+  bool addedAny = false;
 
-  // Registration
-  if (strlen(aircraft.registration) > 0) {
-    pos += snprintf(buffer + pos, bufferSize - pos, "%s", aircraft.registration);
-  } else if (strlen(aircraft.hex) > 0) {
-    pos += snprintf(buffer + pos, bufferSize - pos, "%s", aircraft.hex);
-  }
-
-  // Type and manufacturer
-  if (strlen(aircraft.typeDescription) > 0 && strlen(aircraft.manufacturer) > 0) {
-    pos += snprintf(buffer + pos, bufferSize - pos, " | %s (%s)",
-      aircraft.typeDescription, aircraft.manufacturer);
+  // --- Part 1: MFR TYPE REG ---
+  bool part1Added = false;
+  if (strlen(aircraft.manufacturer) > 0 && strlen(aircraft.typeDescription) > 0) {
+    pos += snprintf(buffer + pos, bufferSize - pos, "%s %s", aircraft.manufacturer, aircraft.typeDescription);
+    part1Added = true;
   } else if (strlen(aircraft.typeCode) > 0) {
-    pos += snprintf(buffer + pos, bufferSize - pos, " | %s", aircraft.typeCode);
+    pos += snprintf(buffer + pos, bufferSize - pos, "%s", aircraft.typeCode);
+    part1Added = true;
   }
 
-  // Airline / owner
+  if (strlen(aircraft.registration) > 0) {
+    pos += snprintf(buffer + pos, bufferSize - pos, "%s%s", part1Added ? " " : "", aircraft.registration);
+    part1Added = true;
+  } else if (strlen(aircraft.hex) > 0) {
+    pos += snprintf(buffer + pos, bufferSize - pos, "%s%s", part1Added ? " " : "", aircraft.hex);
+    part1Added = true;
+  }
+  
+  if (part1Added) addedAny = true;
+
+  // --- Part 2: OWNER CALLSIGN ---
+  bool part2Added = false;
   if (strlen(aircraft.registeredOwner) > 0) {
-    pos += snprintf(buffer + pos, bufferSize - pos, " | %s", aircraft.registeredOwner);
+    if (addedAny) pos += snprintf(buffer + pos, bufferSize - pos, " | ");
+    pos += snprintf(buffer + pos, bufferSize - pos, "%s", aircraft.registeredOwner);
+    part2Added = true;
   }
-
-  // Callsign / flight number
+  
   if (strlen(aircraft.callsign) > 0) {
-    pos += snprintf(buffer + pos, bufferSize - pos, " | %s", aircraft.callsign);
+    if (!part2Added && addedAny) pos += snprintf(buffer + pos, bufferSize - pos, " | ");
+    pos += snprintf(buffer + pos, bufferSize - pos, "%s%s", part2Added ? " " : "", aircraft.callsign);
+    part2Added = true;
   }
 
-  // Route
+  if (part2Added) addedAny = true;
+
+  // --- Part 3: ORIG -> DEST ---
   if (strlen(aircraft.origin) > 0 && strlen(aircraft.destination) > 0) {
-    pos += snprintf(buffer + pos, bufferSize - pos, " | %s > %s",
-      aircraft.origin, aircraft.destination);
+    if (addedAny) pos += snprintf(buffer + pos, bufferSize - pos, " | ");
+    pos += snprintf(buffer + pos, bufferSize - pos, "%s -> %s", aircraft.origin, aircraft.destination);
   }
 
   // Distance
