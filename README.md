@@ -3,6 +3,8 @@
 ## Hardware Setup
 I used a generic ESP8266 NodeMCU board from [MakerHawk](https://www.makerhawk.com/products/makerhawk-3pcs-esp8266-nodemcu-lua-cp2102-esp-12f-wifi-internet-development-board-serial-wireless-module-for-arduino-ide-micropython-new-version "MakerHawk"), purchased from [Amazon](https://www.amazon.co.uk/gp/product/B07M8Q38LK/ref=ppx_yo_dt_b_asin_title_o07_s00?ie=UTF8&psc=1 "Amazon"). I should probably be concerned that the 'documentation' is a link to a single page pdf on [Google Drive](https://drive.google.com/file/d/1LNz-OE40XjNhtsZPzFIFIs9zO3uW4V6P "Google Drive"). I've reproduced it below.
 
+I also have a MAX7219 Dot Matrix Module 8x32. This is connected to GPIO12,13 & 14.
+
 ### MakerHawk Board 'Documentation'
 How to Use the Board?
 
